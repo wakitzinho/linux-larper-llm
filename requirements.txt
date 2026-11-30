@@ -1,0 +1,12 @@
+# Local inference only — training happens on Kaggle.
+# Requires Python 3.10–3.13. Python 3.14 may not have torch wheels yet:
+#   uv venv --python 3.12 .venv && source .venv/bin/activate
+
+torch>=2.4
+transformers>=4.51
+peft>=0.14
+accelerate>=1.2
+datasets>=3.0
+
+# optional: 4-bit loading (CUDA only) for scripts/sample.py --load-4bit
+bitsandbytes>=0.44; sys_platform == "linux"

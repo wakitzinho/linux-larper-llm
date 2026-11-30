@@ -1,0 +1,13 @@
+# raw exports and derived corpora contain real people's messages
+discord-exports/
+data/raw/
+data/processed/
+out/
+
+.env
+
+.venv/
+__pycache__/
+*.pyc
+*.safetensors
+checkpoints/

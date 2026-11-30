@@ -59,7 +59,13 @@ def load(args):
             bnb_4bit_quant_type="nf4",
         )
     else:
-        kwargs["torch_dtype"] = torch.float16 if torch.cuda.is_available() else torch.float32
+        import transformers
+        dtype = torch.float16 if torch.cuda.is_available() else torch.float32
+        # transformers 5.x renamed torch_dtype -> dtype
+        if transformers.__version__.startswith("5."):
+            kwargs["dtype"] = dtype
+        else:
+            kwargs["torch_dtype"] = dtype
 
     model = AutoModelForCausalLM.from_pretrained(base_id, **kwargs)
     model = PeftModel.from_pretrained(model, args.adapter)

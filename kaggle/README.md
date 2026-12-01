@@ -129,7 +129,6 @@ Your system Python is 3.14; torch wheels may not exist yet. Use Python 3.12:
 
 ```bash
 # once
-curl -LsSf https://astral.sh/uv/install.sh | sh
 uv venv --python 3.12 .venv
 source .venv/bin/activate
 uv pip install -r requirements.txt
@@ -138,16 +137,36 @@ uv pip install -r requirements.txt
 python scripts/sample.py --adapter out/adapter --load-4bit --interactive
 ```
 
+### NixOS
+
+`uv` from the curl installer, and the CPython it downloads, are generic-glibc
+binaries and refuse to start ("Could not start dynamically linked executable").
+Use nixpkgs' Python 3.12 instead, and run through `scripts/run.sh`: it adds
+`libcuda.so.1` (driver) and `libstdc++.so.6` (needed by the torch wheels) to
+the loader path, which NixOS does not search by default.
+
+```bash
+nix shell nixpkgs#python312 --command bash -c '
+  python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+'
+
+./scripts/run.sh scripts/sample.py --adapter out/adapter --load-4bit --interactive
+```
+
 `--load-4bit` keeps the 1.7B model around ~1.1 GB, which fits 4 GB. The first
 run downloads the base model from Hugging Face automatically.
 
 Try a prompt with real server context:
 
 ```bash
-python scripts/sample.py --adapter out/adapter --load-4bit \
+./scripts/run.sh scripts/sample.py --adapter out/adapter --load-4bit \
   --prompt "erofs: what distro do you use
-acme: "
+acme:"
 ```
+
+End prompts with `name:` (no trailing space) to make that person answer. A
+trailing space tokenizes as a lone `Ġ` token the model never saw, and it starts
+emitting digits (`10/25`, `40%`) instead of words.
 
 ## Troubleshooting
 

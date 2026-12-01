@@ -5,6 +5,7 @@ data/processed/
 out/
 
 .env
+adapter.zip
 
 .venv/
 __pycache__/

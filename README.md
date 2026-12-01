@@ -188,6 +188,9 @@ Output: `out/adapter/` — a `adapter_model.safetensors` around 20–80 MB plus 
 python scripts/sample.py --adapter out/adapter --interactive
 ```
 
+On NixOS use `./scripts/run.sh scripts/sample.py ...` instead — see
+`kaggle/README.md` §7.
+
 Suggested defaults for chat:
 
 ```
@@ -198,6 +201,13 @@ max_new_tokens     120
 ```
 
 Prompt with 3–5 real lines so the model has context and speaker rhythm. Try seeding with a specific user's name to get their voice.
+
+To get a *reply*, end the prompt with that speaker's name and a colon, **no
+trailing space**: `"...\nbob:"`. The model then continues bob's line. A trailing
+space is encoded as a bare `Ġ` token the model never saw while training, and it
+falls into digit spam (`10/25`, `40%`, `2356798437`). In `--interactive` the
+REPL does this for you and picks a random speaker from `data/processed/stats.json`
+unless you pass `--reply-as NAME`.
 
 ---
 
@@ -228,7 +238,8 @@ linux-larpers-dc-llm/
 │   └── processed/             <- train.txt / val.txt / stats.json (gitignored)
 ├── scripts/
 │   ├── discord_to_corpus.py   <- export -> corpus (streaming, --inspect)
-│   └── sample.py              <- local inference
+│   ├── sample.py              <- local inference
+│   └── run.sh                 <- NixOS launcher (library paths)
 ├── kaggle/
 │   └── train_lora.py          <- training (paste into Kaggle)
 └── out/                       <- adapter + samples (gitignored)

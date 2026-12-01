@@ -2,7 +2,14 @@
 discord-exports/
 data/raw/
 data/processed/
-out/
+
+# training output: ignore everything except the shipped adapter
+out/*
+!out/adapter/
+out/adapter/*
+!out/adapter/adapter_model.safetensors
+!out/adapter/adapter_config.json
+!out/adapter/README.md
 
 .env
 adapter.zip
@@ -10,7 +17,10 @@ adapter.zip
 .venv/
 __pycache__/
 *.pyc
+
+# other model weights, but not the shipped adapter
 *.safetensors
+!out/adapter/adapter_model.safetensors
 checkpoints/
 
 .obsidian

@@ -1,260 +1,283 @@
-# linux-larpers-dc-llm
+# Linux Larpers LLM
 
-Fine-tune a small language model on our Discord server's chat logs so it talks like the server.
+A small language model fine-tuned on the Linux Larpers Discord server. Give it a
+few real messages and it continues the conversation in the server's own voice —
+same usernames, same rhythm, same in-jokes.
 
-**Status:** plan. Nothing trained yet.
+It is a **base model with a LoRA adapter**, not a chatbot. It does not answer
+questions or follow instructions; it predicts the next message.
 
-**Budget:** $0 (Kaggle free tier for training, local CPU/4 GB GPU for inference).
-
----
-
-## 1. What this actually is
-
-A **continued-pretraining** run. Not instruction tuning, not RLHF, not "from scratch."
-
-We take a small pretrained *base* model, keep training it with the ordinary next-token-prediction objective on a plain-text dump of our messages, and get a model that continues our conversations in our voice.
-
-### The objective, concretely
-
-```
-input:  "alice: lol no\nbob: why\ncarol: because the "
-target: "serv"   <- model must assign high probability to the actual next token
-loss   = -log P("serv")
+```text
+erofs: what distro do you use
+acme: i use arch btw
+you:
 ```
 
-That's it. Every token is a target; the corpus labels itself. We do this over ~1024-token blocks, backprop, repeat.
+---
 
-### Why chat logs need no labels
+## Quick start
 
-A log file is already a sequence of `speaker: message` lines. The model learns "given these lines, what line comes next." At inference we prompt with a few real lines and let it continue. Per-user voices come for free because the username is in the text.
+### What you need
 
-### From scratch vs. fine-tuning (the distinction that matters)
-
-| | From scratch | Continued pretraining (this project) |
+| | Minimum | Comfortable |
 |---|---|---|
-| Starting weights | random | pretrained on trillions of tokens |
-| Must learn | spelling, grammar, English, format | only *our* style |
-| Data needed | ~1B+ tokens to be coherent | 5–30M tokens is plenty |
-| Result with 20M tokens | word salad that knows our in-jokes | convincing server parody |
-| Cost | same | same |
+| Python | 3.10–3.13 | 3.12 |
+| RAM | 12 GB (CPU inference) | 16 GB |
+| GPU | 4 GB+ VRAM with `--load-4bit` | 8 GB+ VRAM, fp16 |
+| Disk | ~4 GB (base model + adapter) | |
 
-Both use the identical loop. The only difference is where you start. "From scratch" is a fun side-quest (§9), not the main path.
+Python 3.14 usually has no torch wheels yet — use 3.12 for the venv.
 
----
-
-## 2. Model choice
-
-**Rule: use a `-Base` checkpoint, never `-Instruct`.** Instruct models are RLHF'd toward being helpful; they break character, add disclaimers, and refuse. Base models just continue text.
-
-| Model | Params | Notes |
-|---|---|---|
-| **`Qwen/Qwen3-1.7B-Base`** | 1.7B | **Recommended.** Best coherence/derpiness balance. |
-| `Qwen/Qwen3-0.6B-Base` | 0.6B | Fallback for the 4 GB laptop. Faster, dumber, funnier. |
-| `HuggingFaceTB/SmolLM2-1.7B` | 1.7B | Alternative base, very clean. |
-| `meta-llama/Llama-3.2-1B` | 1.2B | Good tokenizer, gated license. |
-| `gpt2` (124M) | 124M | Only for the from-scratch side-quest. |
-
-Tradeoff: bigger base = more coherent, less "deranged." For laughs, small wins. 1.7B is the sweet spot; drop to 0.6B if sampling is painfully slow locally.
-
-Context: train at 1024 tokens. Discord threads are long, but 1024 is enough to capture a back-and-forth and keeps memory sane.
-
----
-
-## 3. Hardware reality check
-
-This machine: **GTX 1650 Ti, 4 GB VRAM**, no torch installed, Python 3.14.
-
-- **Training here: no.** 4 GB won't hold a 1.7B LoRA run comfortably.
-- **Inference here: yes.** 0.6B in 4-bit ≈ 400 MB of weights + KV cache. Fits. ~15–30 tok/s. 1.7B in 4-bit ≈ 1.1 GB, also fits, slower.
-- **Python 3.14:** torch wheels may lag. Use `uv` to pin 3.12 for the local venv.
-
-So the split is: **train on Kaggle, run locally.**
-
----
-
-## 4. Kaggle setup
-
-Free tier gives roughly **30 GPU-hours/week**, **12 h max per session**, ~16 GB VRAM (T4×2 or P100), ~20 GB disk. Verify current limits in the UI — they change.
-
-Checklist:
-
-1. Create a **private Kaggle Dataset** containing `train.txt` (and optionally `val.txt`). Datasets persist; notebook output does not.
-2. New Notebook → **Settings → Accelerator: GPU T4×2**, **Internet: On**.
-3. `!pip install -q peft accelerate`
-4. Paste/run `kaggle/train_lora.py`.
-5. Save the adapter to `/kaggle/working/`, then download it (or push to a private HF repo).
-
-Constraints to design around:
-
-- **12 h session cap.** A 1.7B LoRA over ~15M tokens × 2 epochs on a T4 is roughly 6–9 h. Keep the corpus ≤ ~15M tokens or plan checkpoint/resume across sessions (`resume_from_checkpoint=True`).
-- **No persistent inference.** Kaggle is train-only. Download the ~50 MB adapter and run it at home.
-- **fp16, not bf16.** T4/P100 are Turing/Pascal; bf16 is unsupported or slow.
-
----
-
-## 5. Data pipeline
-
-### 5.1 Export
-
-Use **DiscordChatExporter** (Tyrrrz) → JSON, one file per channel.
-
-> **ToS note:** exporting with a *user token* technically violates Discord's ToS. The clean route is a **bot token** in a server you control, or Discord's own "Request all of my data" (gives only *your* messages). For a private server with friends, a bot is easy and defensible.
-
-Get **consent from the server** before doing this, and never publish the raw logs or a model that leaks them.
-
-### 5.2 Convert
+### 1. Install
 
 ```bash
-# first, see what is actually in the export
-python scripts/discord_to_corpus.py --inspect \
-    --input discord-exports/
+git clone https://github.com/wakitzinho/linux-larper-llm.git
+cd linux-larper-llm
 
-# then build the corpus
-python scripts/discord_to_corpus.py \
-    --input discord-exports/ \
-    --out-dir data/processed/ \
-    --scrub-pii
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
 ```
 
-What it does:
+### 2. Get the adapter
 
-- streams the JSON, so an 800 MB export does not need several GB of RAM
-- keeps only message types `Default` and `Reply`
-- drops bot messages, empty/attachment-only messages, and link-only posts
-- rewrites `<@123>` → `@nickname` (from the `mentions` array), `<@&123>` → `@role`,
-  `<#123>` → `#channel`, `<:kek:456>` → `:kek:`, URLs → `<url>`
-- strips zero-width junk, collapses all whitespace so each message is one line
-- optional PII scrub: emails, IPv4 (and phones behind `--scrub-phone`)
-- formats every message as one line: `username: content`
-- sorts chronologically and holds out the **last 5% by time** as validation
-- writes `train.txt`, `val.txt`, and `stats.json` (line/token counts, top authors)
-- with `--jsonl`, also writes `messages.jsonl` with
-  `{timestamp, author, content, reply_to, channel}` for each message
+The trained adapter is included in the repo at `out/adapter/` — about 67 MB
+(`adapter_model.safetensors` plus `adapter_config.json`). A normal clone has
+everything you need; there is no separate download step.
 
-Useful flags: `--keep-bots`, `--drop-deleted`, `--mark-attachments`,
-`--dedupe` (drop consecutive copypasta), `--keep-links`, `--keep-commands`.
+The adapter records its base model, so you do not need to download
+`Qwen/Qwen3-1.7B-Base` yourself — the first run fetches it (~3.4 GB) from
+Hugging Face automatically. If you would rather train it yourself, see
+[`kaggle/README.md`](kaggle/README.md).
 
-Only these fields matter: `timestamp`, `type`, `author`, `content`, `mentions`,
-`reference` (reply target), and `attachments`. Roles, colours, avatars, embeds,
-reactions, stickers, and guild metadata are all discarded.
-
-### 5.3 Sanity targets
-
-| Metric | Target |
-|---|---|
-| Tokens | 5M–30M (below 2M it's too thin) |
-| Val loss | should fall, then flatten |
-| Leakage | grep the val set for lines the model memorizes verbatim |
-
-Chronological split, not random — a random split lets the model see the future and inflates val scores.
-
-### 5.4 Cleanup that matters
-
-- **Dedupe** copypasta and bot spam, or the model will only produce copypasta.
-- **Drop very short noise** (`lol`, `+1`) — keep some, but they dominate token counts.
-- **Scrub PII before training**, not after. Adapters memorize.
-
----
-
-## 6. Training
-
-See `kaggle/train_lora.py`. Core config:
-
-| Setting | Value | Why |
-|---|---|---|
-| LoRA rank `r` | 16 | plenty for style |
-| `lora_alpha` | 32 | 2×r |
-| target modules | `q,k,v,o,gate,up,down` | all linear layers |
-| learning rate | 2e-4 | LoRA convention |
-| epochs | 2 | 1 if corpus > 15M tokens |
-| block size | 1024 | |
-| batch | 2 × grad-accum 8 | effective 16 |
-| precision | fp16 | T4 |
-| scheduler | cosine, 3% warmup | |
-
-Output: `out/adapter/` — a `adapter_model.safetensors` around 20–80 MB plus config.
-
-### What "working" looks like
-
-- **Underfit** (loss still dropping, output is generic English): train longer or raise LR.
-- **Overfit** (loss ~0, output is verbatim real messages): cut epochs, add dropout, or dedupe harder.
-- **Just right:** novel lines that are recognizably *this server*.
-
----
-
-## 7. Sampling
+### 3. Chat with it
 
 ```bash
+# CPU, or a GPU with enough VRAM
 python scripts/sample.py --adapter out/adapter --interactive
+
+# 4 GB GPU (GTX 1650 Ti and friends) — 4-bit base model
+python scripts/sample.py --adapter out/adapter --load-4bit --interactive
 ```
 
-On NixOS use `./scripts/run.sh scripts/sample.py ...` instead — see
-`kaggle/README.md` §7.
+Type messages as you would in Discord. Press **Enter on an empty line** to get a
+reply from a random server regular; `Ctrl-D` quits. Prefix a line with `name:`
+to speak as someone else, or pass `--me NAME`.
 
-Suggested defaults for chat:
+### 4. One-shot generation
 
+```bash
+python scripts/sample.py --adapter out/adapter --load-4bit \
+  --prompt $'erofs: what distro do you use\nacme:'
 ```
-temperature        0.9
-top_p              0.95
-repetition_penalty 1.1
-max_new_tokens     120
+
+Use `--prompt-file prompt.txt` for anything longer. End the prompt with a
+speaker and a colon to make that person reply.
+
+### NixOS
+
+`scripts/run.sh` fixes the loader paths that pip's torch wheels expect but NixOS
+does not provide:
+
+```bash
+nix shell nixpkgs#python312 --command bash -c '
+  python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+'
+./scripts/run.sh scripts/sample.py --adapter out/adapter --load-4bit --interactive
 ```
 
-Prompt with 3–5 real lines so the model has context and speaker rhythm. Try seeding with a specific user's name to get their voice.
+### Use it from Python
 
-To get a *reply*, end the prompt with that speaker's name and a colon, **no
-trailing space**: `"...\nbob:"`. The model then continues bob's line. A trailing
-space is encoded as a bare `Ġ` token the model never saw while training, and it
-falls into digit spam (`10/25`, `40%`, `2356798437`). In `--interactive` the
-REPL does this for you and picks a random speaker from `data/processed/stats.json`
-unless you pass `--reply-as NAME`.
+```python
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from peft import PeftModel
+
+base_id = "Qwen/Qwen3-1.7B-Base"
+adapter = "out/adapter"
+tok = AutoTokenizer.from_pretrained(base_id)
+model = AutoModelForCausalLM.from_pretrained(
+    base_id, torch_dtype="float16", device_map="auto"
+)
+model = PeftModel.from_pretrained(model, adapter).eval()
+
+prompt = "erofs: what distro do you use\nacme:"
+inputs = tok(prompt, return_tensors="pt").to(model.device)
+out = model.generate(
+    **inputs,
+    max_new_tokens=120,
+    do_sample=True,
+    temperature=0.9,
+    top_p=0.95,
+    repetition_penalty=1.1,
+    pad_token_id=tok.eos_token_id,
+)
+print(tok.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True))
+```
+
+### The one rule: no trailing space
+
+End the prompt with `name:`, **without a space or newline after the colon**.
+That tells the model to continue that speaker's message. A trailing space
+tokenizes as a bare `Ġ` token the model never saw in training, and it collapses
+into digit spam (`10/25`, `40%`, `2356798437`). The interactive REPL handles this
+for you.
 
 ---
 
-## 8. Risks
+## Specifications
 
-- **Consent / privacy.** Real people, real names, real in-jokes. Keep the dataset and adapter private.
-- **Memorization.** Small corpora + many epochs = verbatim regurgitation of real messages, including anything embarrassing. Scrub and keep epochs low.
-- **Toxicity.** It will faithfully reproduce slurs and edgy humor if they're in the logs. That's the point of the exercise, but don't ship it publicly.
-- **Discord ToS** on user-token exports (see §5.1).
+### Model
+
+| | |
+|---|---|
+| Base model | [`Qwen/Qwen3-1.7B-Base`](https://huggingface.co/Qwen/Qwen3-1.7B-Base) |
+| Parameters | 1.7B (28 layers, 2048 hidden, 16 heads / 8 KV heads) |
+| Vocabulary | 151,936 tokens |
+| Native context | 32,768 tokens |
+| **Trained context** | **1,024 tokens** — stay near this; longer prompts degrade |
+| Adaptation | LoRA, rank 16, alpha 32, dropout 0.05 |
+| Target modules | `q, k, v, o, gate, up, down` projections |
+| Trainable parameters | ~17.4M (≈1.0% of the base) |
+| Adapter size | ~67 MB (`adapter_model.safetensors`, fp32) |
+| Format | PEFT / `transformers` |
+| Precision | fp16, or nf4 4-bit with `--load-4bit` |
+| License | Base model's license applies; the adapter and data are not public |
+
+Qwen3-1.7B-Base is a plain base checkpoint. Do **not** swap in an `-Instruct`
+model: RLHF'd models break character, add disclaimers, and refuse. The adapter
+must sit on the exact base it was trained on.
+
+### Training
+
+| | |
+|---|---|
+| Objective | Continued pretraining (next-token prediction) |
+| Data | `#general` export — 478,651 messages |
+| Corpus | 454,718 train lines / ~4.75M tokens; 23,933 val lines |
+| Split | Chronological holdout, last 5% |
+| Epochs | 2 |
+| Block size | 1,024 tokens |
+| Batch | 2 × grad-accum 8 (effective 16) |
+| Learning rate | 2e-4, cosine, 3% warmup |
+| Hardware | 1× Kaggle T4 (16 GB), fp16 |
+| Wall time | ~2–3 h |
+
+The corpus was one channel, so the model knows that channel's regulars and
+running jokes. Adding more channels is the easiest way to broaden it.
+
+### Sampling defaults
+
+| Setting | Value |
+|---|---|
+| `temperature` | 0.9 |
+| `top_p` | 0.95 |
+| `repetition_penalty` | 1.1 |
+| `max_new_tokens` | 120 |
+
+Prompt with 3–5 real lines so the model has context and speaker rhythm. Lower
+the temperature for more coherent output, raise it for more chaos.
 
 ---
 
-## 9. Side-quest: GPT-2 from scratch
+## What it is good and bad at
 
-Genuinely fun, cheap, and a good sanity check on the concepts. `gpt2` config, random init, train on the same corpus. Expect: correct formatting and names, incoherent sentences. ~1–3 h on a 4090, or ~8 h on Kaggle. Not required for the main goal.
+**Good at:** continuing a conversation, mimicking individual users, producing
+novel lines that are recognizably *this server*.
+
+**Bad at:** answering questions, following instructions, staying on topic,
+knowing facts, writing more than a message or two, and anything after 1,024
+tokens of context. It will also reproduce the server's language, including
+slurs and edgy humor, because that is what the logs contain.
+
+Signs to tune:
+
+- **Underfit** — loss still falling, output is generic English: train longer or raise LR.
+- **Overfit** — loss near 0, output is verbatim real messages: fewer epochs or more dedupe.
+- **Just right** — novel lines in the server's voice.
 
 ---
 
-## 10. Repo layout
+## How it works
 
+Standard continued pretraining. Every `username: message` line is one training
+example; the model learns to predict the next token, and the corpus labels
+itself. Usernames are part of the text, so per-user voices come for free.
+
+```text
+input:  "alice: lol no\nbob: why\ncarol: because the "
+target: "serv"        loss = -log P("serv")
 ```
-linux-larpers-dc-llm/
-├── README.md                  <- this plan
+
+Only the adapter is trained, so the run fits in a free Kaggle T4 and the output
+is a 67 MB file instead of a 3.4 GB model.
+
+The data pipeline (`scripts/discord_to_corpus.py`) streams a DiscordChatExporter
+JSON export and writes `train.txt` / `val.txt` / `stats.json`. It keeps normal
+messages and replies, drops bots and link-only posts, rewrites mentions and
+custom emoji, collapses each message to one line, optionally scrubs emails/IPs,
+and holds out the last 5% by time as validation. Chronological splitting matters
+— a random split lets the model see the future and inflates validation scores.
+
+```bash
+python scripts/discord_to_corpus.py --inspect --input discord-exports/
+python scripts/discord_to_corpus.py \
+    --input discord-exports/ --out-dir data/processed/ --scrub-pii
+```
+
+Useful flags: `--keep-bots`, `--drop-deleted`, `--mark-attachments`, `--dedupe`,
+`--keep-links`, `--keep-commands`, `--jsonl`.
+
+> **Discord ToS:** exporting with a *user token* technically violates Discord's
+> ToS. Use a **bot token** in a server you control. Get consent from the server
+> before exporting, and never publish the raw logs.
+
+---
+
+## Retraining
+
+Training happens on Kaggle; this machine only runs inference. The short version:
+
+1. Convert an export with `scripts/discord_to_corpus.py`.
+2. Upload `train.txt` and `val.txt` as a **private** Kaggle Dataset.
+3. Run [`kaggle/train_lora.py`](kaggle/train_lora.py) in a T4 notebook
+   (Internet on: `!pip uninstall -y torchao && !pip install -q peft accelerate`).
+4. Download the adapter and sample locally.
+
+Full step-by-step instructions, hyperparameters, unattended runs, and
+troubleshooting are in [`kaggle/README.md`](kaggle/README.md).
+
+---
+
+## Repo layout
+
+```text
+linux-larper-llm/
+├── README.md                  <- this file
 ├── requirements.txt           <- local inference env
 ├── discord-exports/           <- raw DiscordChatExporter JSON (gitignored)
 ├── data/
-│   ├── raw/                   <- optional staging for exports (gitignored)
+│   ├── raw/                   <- optional staging (gitignored)
 │   └── processed/             <- train.txt / val.txt / stats.json (gitignored)
 ├── scripts/
 │   ├── discord_to_corpus.py   <- export -> corpus (streaming, --inspect)
 │   ├── sample.py              <- local inference
 │   └── run.sh                 <- NixOS launcher (library paths)
 ├── kaggle/
-│   └── train_lora.py          <- training (paste into Kaggle)
-└── out/                       <- adapter + samples (gitignored)
+│   ├── README.md              <- training walkthrough
+│   └── train_lora.py          <- training script (paste into Kaggle)
+└── out/
+    └── adapter/               <- trained LoRA adapter (committed)
 ```
 
 ---
 
-## 11. Order of operations
+## Privacy and risks
 
-1. Get consent + set up a bot with message-content intent.
-2. Export with DiscordChatExporter → `data/raw/*.json`.
-3. Run `discord_to_corpus.py`, check token count and spot-read the output.
-4. Upload `train.txt` as a private Kaggle Dataset.
-5. Run `kaggle/train_lora.py` on a T4×2 session. Watch loss.
-6. Download `adapter_model.safetensors`.
-7. `python scripts/sample.py --adapter ... --interactive`. Laugh. Iterate on epochs/LR.
-
-Total wall time: an afternoon of prep, one overnight Kaggle run, an evening of sampling.
+- **Consent.** These are real people's messages. The raw corpus stays private;
+  the adapter is shared in this repo for server members. Don't redistribute it
+  outside the community without consent.
+- **Memorization.** Small corpora plus multiple epochs can regurgitate real
+  messages verbatim. Scrub before training and keep epochs low.
+- **Toxicity.** It faithfully reproduces whatever is in the logs. Don't run it
+  as a public-facing bot.
+- **No warranty.** It is a parody of a Discord server, not an assistant.

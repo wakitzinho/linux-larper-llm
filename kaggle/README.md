@@ -1,4 +1,52 @@
-# Kaggle training: exact steps
+# Training on Kaggle: the quick version
+
+This is the training walkthrough for the Linux Larpers LLM. You need the corpus
+built by `scripts/discord_to_corpus.py` (see the [main README](../README.md)).
+Training runs on a free Kaggle T4; nothing trains on your laptop.
+
+## Quick start
+
+Five steps, about 15 minutes of clicking plus 2–3 hours of GPU time:
+
+1. **Upload** `data/processed/train.txt` and `val.txt` as a **private** Kaggle Dataset.
+2. **Create a notebook**, add that dataset as input. Settings: **GPU T4 ×2**, **Internet on**.
+3. **Install:** `!pip uninstall -y torchao` then `!pip install -q peft accelerate`, then **Run → Restart**.
+4. **Run** the contents of [`train_lora.py`](train_lora.py) (it finds `train.txt` automatically).
+5. **Download** `adapter.zip` from the notebook's Output pane, then sample locally.
+
+```bash
+# back on your machine
+python -m zipfile -e adapter.zip out/
+python scripts/sample.py --adapter out/adapter --load-4bit --interactive
+```
+
+That's it. The rest of this file explains each step, expected timings, and what
+to do when something breaks.
+
+---
+
+## Specifications
+
+| | |
+|---|---|
+| Base model | `Qwen/Qwen3-1.7B-Base` (downloaded by Kaggle, ~3.4 GB fp16) |
+| Adapter | LoRA, rank 16, alpha 32, dropout 0.05 |
+| Target modules | `q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj` |
+| Trainable params | ~17.4M (≈1.0% of the base) |
+| Objective | Next-token prediction over 1,024-token blocks |
+| Epochs | 2 |
+| Batch | 2 × grad-accum 8 (effective 16) |
+| Learning rate | 2e-4, cosine, 3% warmup |
+| Precision | fp16 (T4/P100; bf16 is slow or unsupported) |
+| Output | ~67 MB `adapter_model.safetensors` + config/tokenizer |
+| GPU time | ~2–3 h for ~5M tokens × 2 epochs on one T4 |
+| Kaggle limits | ~30 GPU-h/week, 12 h per session, 16 GB VRAM |
+
+The training corpus used here is one channel: 478,651 messages, ~4.75M train
+tokens, with the last 5% by time held out for validation. Cutting epochs or
+adding channels is the usual way to trade memorization for variety.
+
+---
 
 ## What goes where
 
@@ -84,7 +132,6 @@ If you want to point it somewhere specific, edit near the top:
 DATA_DIR = Path("/kaggle/input/linux-larpers-corpus")
 ```
 
-Expected time on one T4: roughly **2–3 hours** for 5M tokens × 2 epochs.
 Watch the `loss` in the log; it should fall steadily, then flatten. The
 `eval_loss` on `val.txt` should fall too. If `eval_loss` starts rising while
 `loss` keeps falling, you are overfitting — stop earlier or lower `EPOCHS`.
@@ -124,18 +171,35 @@ does not come back.
 Download `adapter.zip` from the **Versions** tab, not from the interactive
 session.
 
-## 7. Run it locally (4 GB GTX 1650 Ti)
-Your system Python is 3.14; torch wheels may not exist yet. Use Python 3.12:
+---
+
+## 7. Run it locally
+
+After unzipping the adapter over `out/adapter`, use the
+[main README](../README.md#quick-start) for the full setup. The repo already
+ships a trained adapter there, so this step is only needed when you retrain and
+want to replace it. The short version, assuming the venv already exists:
 
 ```bash
-# once
-uv venv --python 3.12 .venv
-source .venv/bin/activate
-uv pip install -r requirements.txt
-
-# unzip the adapter into out/adapter, then:
 python scripts/sample.py --adapter out/adapter --load-4bit --interactive
 ```
+
+`--load-4bit` keeps the 1.7B model around ~1.1 GB, which fits a 4 GB GPU. On CPU,
+drop the flag (the model loads in fp16/fp32 and is slower but works). The first
+run downloads the base model from Hugging Face automatically.
+
+Try a prompt with real server context:
+
+```bash
+python scripts/sample.py --adapter out/adapter --load-4bit \
+  --prompt "erofs: what distro do you use
+acme:"
+```
+
+End prompts with `name:` (no trailing space) to make that person answer. A
+trailing space tokenizes as a lone `Ġ` token the model never saw, and it starts
+emitting digits (`10/25`, `40%`) instead of words. The same applies to the
+`--interactive` REPL, which handles it for you.
 
 ### NixOS
 
@@ -153,20 +217,7 @@ nix shell nixpkgs#python312 --command bash -c '
 ./scripts/run.sh scripts/sample.py --adapter out/adapter --load-4bit --interactive
 ```
 
-`--load-4bit` keeps the 1.7B model around ~1.1 GB, which fits 4 GB. The first
-run downloads the base model from Hugging Face automatically.
-
-Try a prompt with real server context:
-
-```bash
-./scripts/run.sh scripts/sample.py --adapter out/adapter --load-4bit \
-  --prompt "erofs: what distro do you use
-acme:"
-```
-
-End prompts with `name:` (no trailing space) to make that person answer. A
-trailing space tokenizes as a lone `Ġ` token the model never saw, and it starts
-emitting digits (`10/25`, `40%`) instead of words.
+---
 
 ## Troubleshooting
 

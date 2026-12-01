@@ -8,8 +8,8 @@ It is a **base model with a LoRA adapter**, not a chatbot. It does not answer
 questions or follow instructions; it predicts the next message.
 
 ```text
-erofs: what distro do you use
-acme: i use arch btw
+zinho.py: what distro do you use
+random user idk: i use arch btw
 you:
 ```
 
